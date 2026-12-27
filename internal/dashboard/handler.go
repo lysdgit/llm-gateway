@@ -95,6 +95,13 @@ func Mount(mux *http.ServeMux, d *Deps) {
 	mux.Handle("POST /dashboard/api/combos/{id}/test", withAuth(http.HandlerFunc(api.testCombo)))
 	mux.Handle("PUT /dashboard/api/combos/{id}/toggle", withAuth(http.HandlerFunc(api.toggleCombo)))
 
+	// End users: one API key per user (see users.go).
+	mux.Handle("GET /dashboard/api/users", withAuth(http.HandlerFunc(api.listUsers)))
+	mux.Handle("POST /dashboard/api/users", withAuth(http.HandlerFunc(api.createUser)))
+	mux.Handle("PUT /dashboard/api/users/{id}", withAuth(http.HandlerFunc(api.updateUser)))
+	mux.Handle("DELETE /dashboard/api/users/{id}", withAuth(http.HandlerFunc(api.deleteUser)))
+	mux.Handle("POST /dashboard/api/users/{id}/reset-key", withAuth(http.HandlerFunc(api.resetUserKey)))
+
 	mux.Handle("GET /dashboard/api/logs", withAuth(http.HandlerFunc(api.listLogs)))
 	mux.Handle("GET /dashboard/api/logs/chart", withAuth(http.HandlerFunc(api.logsChart)))
 	mux.Handle("GET /dashboard/api/logs/{id}", withAuth(http.HandlerFunc(api.getLog)))

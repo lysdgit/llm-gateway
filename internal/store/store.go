@@ -101,7 +101,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		table   string
 		columns []string
 	}{
-		{"request_log", []string{"upstream_url TEXT DEFAULT ''", "request_payload TEXT DEFAULT ''", "response_snippet TEXT DEFAULT ''", "cached_tokens INTEGER", "heal_note TEXT DEFAULT ''", "attempts TEXT DEFAULT ''"}},
+		{"request_log", []string{"upstream_url TEXT DEFAULT ''", "request_payload TEXT DEFAULT ''", "response_snippet TEXT DEFAULT ''", "cached_tokens INTEGER", "heal_note TEXT DEFAULT ''", "attempts TEXT DEFAULT ''", "user_id TEXT DEFAULT ''", "api_key_id TEXT DEFAULT ''"}},
 		{"providers", []string{"token_param_mode TEXT NOT NULL DEFAULT ''", "proxy_rotate INTEGER NOT NULL DEFAULT 0"}},
 		// provider_accounts.model (per-key model pin) and combo_members.account_id
 		// (pin a member to one specific key) were added to schema.sql without a
@@ -146,6 +146,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	// idx_log_provider (provider_used alone) is superseded by the composite
 	// (provider_used, ts DESC) index in schema.sql, which serves the same filter
 	// AND the ORDER BY. Dropping it saves write amplification on every log insert.
+	if _, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_log_api_key_ts ON request_log(api_key_id, ts DESC)"); err != nil {
+		slog.Warn("could not create api-key log index", "err", err)
+	}
 	if _, err := db.ExecContext(ctx, "DROP INDEX IF EXISTS idx_log_provider"); err != nil {
 		slog.Warn("could not drop superseded log index", "err", err)
 	}
@@ -831,10 +834,10 @@ func (s *Store) LogRequest(e config.LogEntry) error {
 		e.Timestamp = time.Now().Unix()
 	}
 	_, err := s.db.Exec(`INSERT INTO request_log
-		(ts, model_in, provider_used, endpoint, status, latency_ms, prompt_tokens, completion_tokens, cached_tokens, error, upstream_url, request_payload, response_snippet, heal_note, attempts)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(ts, model_in, provider_used, endpoint, status, latency_ms, prompt_tokens, completion_tokens, cached_tokens, error, upstream_url, request_payload, response_snippet, heal_note, attempts, user_id, api_key_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.Timestamp, e.ModelIn, e.ProviderUsed, e.Endpoint, e.Status, e.LatencyMs, e.PromptTokens, e.CompletionTokens, e.CachedTokens, e.Error,
-		e.UpstreamURL, e.RequestPayload, e.ResponseSnippet, e.HealNote, e.Attempts)
+		e.UpstreamURL, e.RequestPayload, e.ResponseSnippet, e.HealNote, e.Attempts, e.UserID, e.APIKeyID)
 	return err
 }
 
@@ -860,7 +863,7 @@ func (s *Store) QueryLogs(f config.LogFilter) ([]config.LogEntry, error) {
 		where = append(where, "ts < ?")
 		args = append(args, f.Until)
 	}
-	q := "SELECT id, ts, model_in, provider_used, endpoint, status, latency_ms, prompt_tokens, completion_tokens, cached_tokens, COALESCE(error,''), COALESCE(upstream_url,''), COALESCE(request_payload,''), COALESCE(response_snippet,''), COALESCE(heal_note,''), COALESCE(attempts,'') FROM request_log"
+	q := "SELECT id, ts, model_in, provider_used, endpoint, status, latency_ms, prompt_tokens, completion_tokens, cached_tokens, COALESCE(error,''), COALESCE(upstream_url,''), COALESCE(request_payload,''), COALESCE(response_snippet,''), COALESCE(heal_note,''), COALESCE(attempts,''), COALESCE(user_id,''), COALESCE(api_key_id,'') FROM request_log"
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -886,7 +889,7 @@ func (s *Store) QueryLogs(f config.LogFilter) ([]config.LogEntry, error) {
 	for rows.Next() {
 		var e config.LogEntry
 		var prompt, completion, cached sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.Timestamp, &e.ModelIn, &e.ProviderUsed, &e.Endpoint, &e.Status, &e.LatencyMs, &prompt, &completion, &cached, &e.Error, &e.UpstreamURL, &e.RequestPayload, &e.ResponseSnippet, &e.HealNote, &e.Attempts); err != nil {
+		if err := rows.Scan(&e.ID, &e.Timestamp, &e.ModelIn, &e.ProviderUsed, &e.Endpoint, &e.Status, &e.LatencyMs, &prompt, &completion, &cached, &e.Error, &e.UpstreamURL, &e.RequestPayload, &e.ResponseSnippet, &e.HealNote, &e.Attempts, &e.UserID, &e.APIKeyID); err != nil {
 			return nil, err
 		}
 		if prompt.Valid {
@@ -911,9 +914,9 @@ func (s *Store) GetLog(id int64) (*config.LogEntry, error) {
 	var e config.LogEntry
 	var prompt, completion, cached sql.NullInt64
 	err := s.db.QueryRow(
-		"SELECT id, ts, model_in, provider_used, endpoint, status, latency_ms, prompt_tokens, completion_tokens, cached_tokens, COALESCE(error,''), COALESCE(upstream_url,''), COALESCE(request_payload,''), COALESCE(response_snippet,''), COALESCE(heal_note,''), COALESCE(attempts,'') FROM request_log WHERE id = ?",
+		"SELECT id, ts, model_in, provider_used, endpoint, status, latency_ms, prompt_tokens, completion_tokens, cached_tokens, COALESCE(error,''), COALESCE(upstream_url,''), COALESCE(request_payload,''), COALESCE(response_snippet,''), COALESCE(heal_note,''), COALESCE(attempts,''), COALESCE(user_id,''), COALESCE(api_key_id,'') FROM request_log WHERE id = ?",
 		id,
-	).Scan(&e.ID, &e.Timestamp, &e.ModelIn, &e.ProviderUsed, &e.Endpoint, &e.Status, &e.LatencyMs, &prompt, &completion, &cached, &e.Error, &e.UpstreamURL, &e.RequestPayload, &e.ResponseSnippet, &e.HealNote, &e.Attempts)
+	).Scan(&e.ID, &e.Timestamp, &e.ModelIn, &e.ProviderUsed, &e.Endpoint, &e.Status, &e.LatencyMs, &prompt, &completion, &cached, &e.Error, &e.UpstreamURL, &e.RequestPayload, &e.ResponseSnippet, &e.HealNote, &e.Attempts, &e.UserID, &e.APIKeyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

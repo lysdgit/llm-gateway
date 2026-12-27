@@ -48,6 +48,7 @@ const routes = {
   providers: renderProviders,
   combos: renderCombos,
   proxies: renderProxies,
+  users: renderUsers,
   logs: renderLogs,
   settings: renderSettings,
   export: renderExport,
@@ -925,6 +926,222 @@ async function deleteProxy(id) {
   $('#proxyTable').innerHTML = proxyTable();
   cancelProxyForm();
 }
+
+// ---------- End users (one API key per user) ----------
+const expandedUsers = new Set();
+async function refreshUsers() {
+  const r = await api.get('/users');
+  state.users = r.users || [];
+  state.userSummary = r.summary || {};
+}
+function refreshUserTable() {
+  const sum = $('#userSummary'); if (sum) sum.innerHTML = userSummaryCards();
+  $('#userTable').innerHTML = userTable();
+}
+function userSummaryCards() {
+  const s = state.userSummary || {};
+  return `<div class="grid cols-4" style="margin-bottom:18px">
+    ${stat('Users', fmtNum(s.total_users || 0))}
+    ${stat('Total requests', fmtNum(s.total_requests || 0))}
+    ${stat('Total tokens', fmtNum(s.total_tokens || 0))}
+    ${stat('Requests today', fmtNum(s.today_requests || 0))}
+    ${stat('Tokens today', fmtNum(s.today_tokens || 0))}
+  </div>`;
+}
+async function renderUsers() {
+  const seq = state.renderSeq;
+  const app = $('#app');
+  app.innerHTML = '<div class="loading">Loading users…</div>';
+  try {
+    await refreshUsers();
+    if (seq !== state.renderSeq) return;
+    app.innerHTML = `
+      <h1>Users</h1>
+      <div class="sub">Terminal users of this gateway. Each user has exactly ONE API key (<code>sk-gw-…</code>), generated at creation and shown only once — hand it to that person to use as their <code>OPENAI_API_KEY</code>. Resetting a key invalidates the old one immediately. The global <code>GATEWAY_API_KEY</code> keeps working as before.</div>
+      <div class="toolbar"><div class="grow"></div><button class="btn" onclick="showUserForm()">+ Add user</button></div>
+      <div id="userForm"></div>
+      <div id="newKeyBox"></div>
+      <div id="userSummary">${userSummaryCards()}</div>
+      <div class="card"><div id="userTable">${userTable()}</div></div>`;
+  } catch (e) { if (seq === state.renderSeq) app.innerHTML = errBox(e); }
+}
+
+function quotaLabel(k, usage) {
+  if (!k || k.quota_type === 'none' || !k.quota_limit) return 'unlimited';
+  const used = k.quota_type === 'tokens' ? usage.total_tokens : usage.requests;
+  return fmtNum(used) + ' / ' + fmtNum(k.quota_limit) + ' ' + k.quota_type;
+}
+
+function userDetail(v) {
+  const usage = v.usage || {};
+  const models = usage.by_model || [];
+  const modelRows = models.length ? models.map(m => `<tr>
+      <td class="mono small">${esc(m.model)}</td>
+      <td class="small">${fmtNum(m.requests)}</td>
+      <td class="small">${fmtNum(m.prompt_tokens)}</td>
+      <td class="small">${fmtNum(m.completion_tokens)}</td>
+      <td class="small">${fmtNum(m.total_tokens)}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="small muted">No usage yet.</td></tr>';
+  const days = (v.daily || []).filter(d => d.requests > 0).slice().reverse();
+  const dayRows = days.length ? days.map(d => `<tr>
+      <td class="small">${esc(d.date)}</td>
+      <td class="small">${fmtNum(d.requests)}</td>
+      <td class="small">${fmtNum(d.prompt_tokens)}</td>
+      <td class="small">${fmtNum(d.completion_tokens)}</td>
+      <td class="small">${fmtNum(d.total_tokens)}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="small muted">No requests in the last 30 days.</td></tr>';
+  const mini = (title, head, rows) => `<div style="overflow-x:auto"><h2>${title}</h2>
+    <table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="grid cols-2">
+    ${mini('Usage by model (all time)', ['Model', 'Requests', 'Input tok', 'Output tok', 'Total tok'], modelRows)}
+    ${mini('Daily usage (last 30 days)', ['Date', 'Requests', 'Input tok', 'Output tok', 'Total tok'], dayRows)}
+  </div>`;
+}
+
+function toggleUserDetail(id) {
+  if (expandedUsers.has(id)) expandedUsers.delete(id); else expandedUsers.add(id);
+  $('#userTable').innerHTML = userTable();
+}
+
+function userTable() {
+  const us = state.users || [];
+  if (!us.length) return '<div class="empty">No users yet. Add one to generate their API key.</div>';
+  return `<div style="overflow-x:auto"><table><thead><tr><th>User</th><th>Key</th><th>Status</th><th>Expires</th><th>Usage (req / tokens)</th><th>Quota</th><th>RPM</th><th>Last used</th><th></th></tr></thead><tbody>` +
+    us.map(v => {
+      const u = v.user, k = v.key || {}, usage = v.usage || {}, today = v.today || {};
+      const expired = k.expires_at && k.expires_at * 1000 <= Date.now();
+      const status = !u.enabled ? '<span class="badge err">User off</span>'
+        : !k.enabled ? '<span class="badge err">Key off</span>'
+        : expired ? '<span class="badge err">Expired</span>'
+        : '<span class="badge ok">Active</span>';
+      const open = expandedUsers.has(u.id);
+      return `<tr>
+      <td>${esc(u.name)}<div class="small muted mono">${esc(u.id)}</div></td>
+      <td class="mono small">${esc(k.key_prefix || '')}••••••</td>
+      <td>${status}</td>
+      <td class="small">${k.expires_at ? esc(fmtTime(k.expires_at)) : 'never'}</td>
+      <td class="small">${fmtNum(usage.requests)} / ${fmtNum(usage.total_tokens)}<div class="muted">${fmtNum(usage.prompt_tokens)} in · ${fmtNum(usage.completion_tokens)} out</div><div class="muted">today: ${fmtNum(today.requests || 0)} req · ${fmtNum(today.total_tokens || 0)} tok</div></td>
+      <td class="small">${esc(quotaLabel(k, usage))}</td>
+      <td class="small">${k.rate_limit_rpm ? k.rate_limit_rpm : '—'}</td>
+      <td class="small muted">${k.last_used_at ? esc(fmtTime(k.last_used_at)) : 'never'}</td>
+      <td style="white-space:nowrap;text-align:right">
+        <button class="btn sm ghost" onclick="toggleUserDetail(${jsq(u.id)})">${open ? 'Hide stats' : 'Stats'}</button>
+        <button class="btn sm ${u.enabled ? '' : 'ghost'}" onclick="toggleUser(${jsq(u.id)})">${u.enabled ? 'On' : 'Off'}</button>
+        <button class="btn sm ghost" onclick="showUserForm(${jsq(u.id)})">Edit</button>
+        <button class="btn sm ghost" onclick="resetUserKey(${jsq(u.id)})">Reset key</button>
+        <button class="btn sm danger" onclick="deleteUser(${jsq(u.id)})">Del</button>
+      </td></tr>` + (open ? `<tr><td colspan="9">${userDetail(v)}</td></tr>` : '');
+    }).join('') + `</tbody></table></div>
+    <div class="small muted" style="margin-top:8px">Tap Stats on a user for the per-model breakdown and daily usage (last 30 days, server-local dates; days without requests are omitted). Token counts come from upstream usage reports; requests whose upstream reported none count as requests with 0 tokens.</div>`;
+}
+
+function showNewKey(name, plain) {
+  $('#newKeyBox').innerHTML = `
+    <div class="card"><h2>API key for ${esc(name)}</h2>
+    <div class="ep-row"><div class="ep-value"><code>${esc(plain)}</code>
+    <button class="btn sm" onclick="copyText(${jsq(plain)}, this)">Copy</button></div></div>
+    <div class="small muted">Copy it now and give it to ${esc(name)} — it is shown only this once and cannot be recovered (only its hash is stored). Resetting generates a new one and kills this one.</div>
+    <div class="form-actions"><button class="btn ghost" onclick="document.getElementById('newKeyBox').innerHTML=''">Done</button></div></div>`;
+  $('#newKeyBox').scrollIntoView({ behavior: 'smooth' });
+}
+
+function showUserForm(id) {
+  const v = id ? (state.users || []).find(x => x.user.id === id) : null;
+  const u = v ? v.user : { name: '', enabled: true };
+  const k = v && v.key ? v.key : { enabled: true, quota_type: 'none', quota_limit: 0, rate_limit_rpm: 0 };
+  const expiresVal = k.expires_at ? new Date(k.expires_at * 1000).toISOString().slice(0, 16) : '';
+  $('#userForm').innerHTML = `
+    <div class="card"><h2>${id ? 'Edit' : 'Add'} user</h2>
+    <form onsubmit="return saveUser(event, ${jsq(id || '')})">
+      <div class="row">
+        <div><label>Name *</label><input name="name" value="${esc(u.name)}" placeholder="e.g. Alice" required></div>
+        <div><label>Key expires (empty = never)</label><input type="datetime-local" name="expires_at" value="${expiresVal}"></div>
+      </div>
+      <div class="row">
+        <div><label>Quota type</label><select name="quota_type">
+          <option value="none" ${k.quota_type === 'none' ? 'selected' : ''}>No quota</option>
+          <option value="tokens" ${k.quota_type === 'tokens' ? 'selected' : ''}>Total tokens</option>
+          <option value="requests" ${k.quota_type === 'requests' ? 'selected' : ''}>Request count</option>
+        </select></div>
+        <div><label>Quota limit</label><input type="number" name="quota_limit" min="0" value="${k.quota_limit || 0}"></div>
+        <div><label>Rate limit (req/min, 0 = unlimited)</label><input type="number" name="rate_limit_rpm" min="0" value="${k.rate_limit_rpm || 0}"></div>
+      </div>
+      <div class="row">
+        <label class="pill"><input type="checkbox" name="enabled" ${u.enabled ? 'checked' : ''} style="width:auto"> User enabled</label>
+        <label class="pill"><input type="checkbox" name="key_enabled" ${k.enabled ? 'checked' : ''} style="width:auto"> Key enabled</label>
+      </div>
+      <div class="small muted" style="margin-top:6px">${id ? 'Quota counts accumulated usage; raising the limit re-enables an exhausted key.' : 'Creating the user generates their single API key, shown once after saving.'}</div>
+      <div class="form-actions"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" onclick="cancelUserForm()">Cancel</button></div>
+    </form></div>`;
+  $('#userForm').scrollIntoView({ behavior: 'smooth' });
+}
+function cancelUserForm() { $('#userForm').innerHTML = ''; }
+
+async function saveUser(e, id) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const exp = (f.get('expires_at') || '').toString();
+  const payload = {
+    name: (f.get('name') || '').toString().trim(),
+    quota_type: (f.get('quota_type') || 'none').toString(),
+    quota_limit: parseInt(f.get('quota_limit') || '0', 10) || 0,
+    rate_limit_rpm: parseInt(f.get('rate_limit_rpm') || '0', 10) || 0,
+    expires_at: exp ? Math.floor(new Date(exp).getTime() / 1000) : null,
+  };
+  try {
+    if (id) {
+      payload.enabled = f.get('enabled') === 'on';
+      payload.key_enabled = f.get('key_enabled') === 'on';
+      await api.put('/users/' + encodeURIComponent(id), payload);
+    } else {
+      const created = await api.post('/users', payload);
+      await refreshUsers();
+      cancelUserForm();
+      refreshUserTable();
+      showNewKey(created.user.name, created.api_key);
+      return false;
+    }
+    await refreshUsers();
+    cancelUserForm();
+    refreshUserTable();
+  } catch (err) { alert('Save failed: ' + err.message); }
+  return false;
+}
+
+async function toggleUser(id) {
+  const v = (state.users || []).find(x => x.user.id === id);
+  if (!v) return;
+  try {
+    await api.put('/users/' + encodeURIComponent(id), { enabled: !v.user.enabled });
+    v.user.enabled = !v.user.enabled;
+  } catch (e) { alert('Toggle failed: ' + e.message); }
+  $('#userTable').innerHTML = userTable();
+}
+
+async function resetUserKey(id) {
+  const v = (state.users || []).find(x => x.user.id === id);
+  if (!v) return;
+  if (!confirm('Reset the API key for "' + v.user.name + '"? The old key stops working immediately.')) return;
+  try {
+    const r = await api.post('/users/' + encodeURIComponent(id) + '/reset-key', {});
+    await refreshUsers();
+    refreshUserTable();
+    showNewKey(r.user.name, r.api_key);
+  } catch (e) { alert('Reset failed: ' + e.message); }
+}
+
+async function deleteUser(id) {
+  const v = (state.users || []).find(x => x.user.id === id);
+  if (!confirm('Delete user "' + (v ? v.user.name : id) + '" and their API key? Their key stops working immediately and usage stats are removed.')) return;
+  try {
+    await api.del('/users/' + encodeURIComponent(id));
+  } catch (e) { alert('Delete failed: ' + e.message); return; }
+  expandedUsers.delete(id);
+  try { await refreshUsers(); } catch (_) { state.users = (state.users || []).filter(x => x.user.id !== id); }
+  refreshUserTable();
+  cancelUserForm();
+}
+
 
 // ---------- Logs ----------
 let logFilter = { limit: 50, offset: 0 };

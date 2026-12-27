@@ -24,7 +24,7 @@ type app struct {
 
 // registerRoutes wires all HTTP routes.
 func registerRoutes(mux *http.ServeMux, a *app) {
-	apiKey := auth.APIKey(a.env.APIKey)
+	apiKey := auth.UserKeyAuth(a.env.APIKey, a.store)
 	// /admin/* must not accept the client-facing inference key: anyone holding
 	// GATEWAY_API_KEY could export every upstream key in plaintext or replace
 	// the whole config. When ADMIN_API_KEY is set, guard the admin surface with

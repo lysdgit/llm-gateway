@@ -99,7 +99,57 @@ CREATE TABLE IF NOT EXISTS request_log (
     request_payload   TEXT DEFAULT '',
     response_snippet  TEXT DEFAULT '',
     heal_note         TEXT DEFAULT '',
-    attempts          TEXT DEFAULT ''
+    attempts          TEXT DEFAULT '',
+    user_id           TEXT DEFAULT '', -- end user that made the request ('' = global key)
+    api_key_id        TEXT DEFAULT ''  -- user_api_keys.id ('' = global key)
+);
+
+-- end_users: terminal consumers managed from the dashboard. Each owns any
+-- number of independent API keys (user_api_keys). Disabling a user rejects
+-- all of its keys without touching the keys themselves.
+CREATE TABLE IF NOT EXISTS end_users (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+-- user_api_keys: exactly ONE credential per end user (user_id is UNIQUE);
+-- resetting a key rewrites key_hash/key_prefix in place so the old
+-- plaintext stops working while usage counters and limits carry over. Only the SHA-256 hash
+-- of the plaintext key is stored (key_hash); key_prefix is a short plaintext
+-- prefix kept purely so the dashboard can tell keys apart.
+-- quota_type: 'none' | 'tokens' | 'requests'; quota_limit 0 = unlimited.
+-- rate_limit_rpm: requests per minute, 0 = unlimited (enforced in memory).
+-- expires_at: unix epoch, NULL = never expires.
+CREATE TABLE IF NOT EXISTS user_api_keys (
+    id             TEXT PRIMARY KEY,
+    user_id        TEXT NOT NULL UNIQUE REFERENCES end_users(id) ON DELETE CASCADE,
+    name           TEXT NOT NULL DEFAULT '',
+    key_prefix     TEXT NOT NULL DEFAULT '',
+    key_hash       TEXT NOT NULL UNIQUE,
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    expires_at     INTEGER,
+    quota_type     TEXT NOT NULL DEFAULT 'none',
+    quota_limit    INTEGER NOT NULL DEFAULT 0,
+    rate_limit_rpm INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL DEFAULT (unixepoch()),
+    last_used_at   INTEGER
+);
+
+-- key_usage: accumulated per-key, per-model counters. One row per
+-- (key, caller-facing model). Deleted with the key (ON DELETE CASCADE);
+-- request_log keeps the historical user_id/api_key_id strings regardless.
+CREATE TABLE IF NOT EXISTS key_usage (
+    key_id            TEXT NOT NULL REFERENCES user_api_keys(id) ON DELETE CASCADE,
+    model             TEXT NOT NULL,
+    requests          INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens      INTEGER NOT NULL DEFAULT 0,
+    updated_at        INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (key_id, model)
 );
 
 CREATE INDEX IF NOT EXISTS idx_log_ts ON request_log(ts DESC);
@@ -113,4 +163,5 @@ CREATE INDEX IF NOT EXISTS idx_log_provider_ts ON request_log(provider_used, ts 
 CREATE INDEX IF NOT EXISTS idx_log_endpoint_ts ON request_log(endpoint, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_log_status_ts ON request_log(status, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_accounts_provider ON provider_accounts(provider_id);
+CREATE INDEX IF NOT EXISTS idx_user_keys_user ON user_api_keys(user_id);
 CREATE INDEX IF NOT EXISTS idx_models_provider ON provider_models(provider_id);
