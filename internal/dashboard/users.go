@@ -19,10 +19,14 @@ type userView struct {
 	User  config.EndUser       `json:"user"`
 	Key   *config.UserAPIKey   `json:"key,omitempty"`
 	Usage config.KeyUsageStats `json:"usage"`
+	// Today and Daily (last 30 local days, zero-filled, oldest first) come
+	// from request_log; Usage is the cumulative key_usage counters.
+	Today config.DailyUsage   `json:"today"`
+	Daily []config.DailyUsage `json:"daily"`
 }
 
 func (api *apiHandlers) userView(u config.EndUser) (userView, error) {
-	v := userView{User: u, Usage: config.KeyUsageStats{ByModel: []config.ModelUsage{}}}
+	v := userView{User: u, Usage: config.KeyUsageStats{ByModel: []config.ModelUsage{}}, Daily: []config.DailyUsage{}}
 	key, err := api.d.Store.GetKeyByUserID(u.ID)
 	if err != nil {
 		return v, err
@@ -34,6 +38,14 @@ func (api *apiHandlers) userView(u config.EndUser) (userView, error) {
 			return v, err
 		}
 		v.Usage = stats
+		daily, err := api.d.Store.KeyDailyUsage(key.ID, 30)
+		if err != nil {
+			return v, err
+		}
+		v.Daily = daily
+		if len(daily) > 0 {
+			v.Today = daily[len(daily)-1]
+		}
 	}
 	return v, nil
 }
@@ -53,7 +65,12 @@ func (api *apiHandlers) listUsers(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, 200, out)
+	summary, err := api.d.Store.UsersUsageSummary()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"summary": summary, "users": out})
 }
 
 // keySettingsPayload is the editable key configuration shared by create and
@@ -143,7 +160,7 @@ func (api *apiHandlers) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// api_key is the plaintext, shown this once only.
-	writeJSON(w, 201, map[string]any{"user": v.User, "key": v.Key, "usage": v.Usage, "api_key": plain})
+	writeJSON(w, 201, map[string]any{"user": v.User, "key": v.Key, "usage": v.Usage, "today": v.Today, "daily": v.Daily, "api_key": plain})
 }
 
 // updateUserPayload uses json.RawMessage for expires_at so an explicit null
@@ -290,5 +307,5 @@ func (api *apiHandlers) resetUserKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"user": v.User, "key": v.Key, "usage": v.Usage, "api_key": plain})
+	writeJSON(w, 200, map[string]any{"user": v.User, "key": v.Key, "usage": v.Usage, "today": v.Today, "daily": v.Daily, "api_key": plain})
 }

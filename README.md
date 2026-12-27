@@ -22,7 +22,7 @@ Configuration (providers, combos, settings) lives in an embedded SQLite database
 - **Health & cooldown**: failing upstreams are cooled down for a configurable window and skipped during selection
 - **Streaming**: SSE passthrough for chat completions and translated Responses-format streaming
 - **SQL export/import**: back up or migrate all config as a human-readable `.sql` file
-- **End users & per-user keys**: create terminal users in the dashboard, each with exactly one `sk-gw-…` API key (shown once, stored hashed), with enable/disable, expiry, quota (total tokens or request count), per-minute rate limiting, and per-key/per-model usage stats
+- **End users & per-user keys**: create terminal users in the dashboard, each with exactly one `sk-gw-…` API key (shown once, stored hashed), with enable/disable, expiry, quota (total tokens or request count), per-minute rate limiting, and per-key/per-model usage stats (summary cards, per-model and last-30-days daily breakdowns in the dashboard)
 - **Web dashboard**: manage providers, combos, users, settings; view request logs, health, and a requests-per-hour chart; test connectivity
 - **Single binary**: frontend assets embedded via `go:embed`; no npm, no build step
 
@@ -174,7 +174,7 @@ Besides the global `GATEWAY_API_KEY`, the gateway can issue **one API key per te
 - Creating a user generates their single key (`sk-gw-` + 64 hex chars). The plaintext is shown **exactly once**; only its SHA-256 hash is stored, so a leaked database does not leak usable keys.
 - **Reset key** regenerates the key in place: the old plaintext stops working immediately, while usage counters, quota, rate limit and expiry carry over.
 - Each key can be **enabled/disabled** (the user can be disabled too), given an **expiry time**, a **quota** — either a total-token cap or a request-count cap, chosen per key — and a **rate limit** in requests per minute.
-- Usage is accounted per key and per caller-facing model: request count plus prompt/completion/total tokens from upstream usage reports (streaming included; when an upstream reports no usage the request still counts with 0 tokens). Request logs record which user/key made each call.
+- Usage is accounted per key and per caller-facing model: request count plus prompt/completion/total tokens from upstream usage reports (streaming included; when an upstream reports no usage the request still counts with 0 tokens). Request logs record which user/key made each call. The Users page shows summary cards (user count, cumulative requests/tokens, today's requests/tokens) and, per user, a Stats expansion with the all-time per-model breakdown plus daily usage for the last 30 days (server-local dates, from request logs; global-key traffic is not counted). `GET /dashboard/api/users` returns `{summary, users}`, each user carrying cumulative `usage`, `today`, and zero-filled `daily` (30 days).
 - Rejections: unknown/deleted key `401 invalid_api_key`; disabled user/key or expired key `403` (`user_disabled` / `key_disabled` / `key_expired`); quota exhausted `403 quota_exceeded`; rate limit `429 rate_limit_exceeded` with `Retry-After`.
 - The global `GATEWAY_API_KEY` keeps working unchanged alongside user keys. Token quotas are checked against accumulated usage before dispatch, so the single request that crosses the cap can overshoot it; the next one is rejected. Rate-limit windows are in-memory and reset on restart.
 - Users, key hashes and usage counters are included in SQL export/import, so restored keys keep working.
@@ -355,7 +355,7 @@ Served at `/dashboard/`. Sign in with `DASHBOARD_PASSWORD`. Sections:
 - **Overview** — provider/combo counts, requests today, live health table, recent requests
 - **Providers** — CRUD, weight/tags/edit, enable toggle, test button
 - **Combos** — CRUD with drag-to-reorder members (matters for `priority`), test button
-- **Users** — terminal users, one API key each: create (key shown once), enable/disable, expiry, quota (tokens or requests), RPM rate limit, reset key, per-key/per-model usage stats
+- **Users** — terminal users, one API key each: create (key shown once), enable/disable, expiry, quota (tokens or requests), RPM rate limit, reset key, per-key/per-model usage stats (summary cards, per-model and last-30-days daily breakdowns in the dashboard)
 - **Request Logs** — filter by provider/endpoint/errors, pagination, 24h stacked bar chart
 - **Settings** — cooldown, rotation error codes, log retention
 - **Export/Import** — SQL backup and restore

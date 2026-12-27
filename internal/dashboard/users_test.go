@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"llm-gateway/internal/auth"
+	"llm-gateway/internal/config"
 	"llm-gateway/internal/registry"
 	"llm-gateway/internal/store"
 )
@@ -74,6 +76,49 @@ func TestUsersCRUDHandlers(t *testing.T) {
 	rec = call(api.listUsers, "GET", "/dashboard/api/users", "")
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), created.APIKey) {
 		t.Fatalf("list leaks plaintext or failed: %d %s", rec.Code, rec.Body)
+	}
+
+	// List carries summary + per-user today/daily usage stats.
+	key0, err := st.GetKeyByUserID(created.User.ID)
+	if err != nil || key0 == nil {
+		t.Fatalf("get created key: %+v err=%v", key0, err)
+	}
+	pt, ct := 10, 5
+	if err := st.RecordKeyUsage(key0.ID, "model-a", &pt, &ct); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.LogRequest(config.LogEntry{
+		Timestamp: time.Now().Unix(), ModelIn: "model-a", ProviderUsed: "p1",
+		Endpoint: "chat.completions", Status: 200,
+		PromptTokens: &pt, CompletionTokens: &ct,
+		UserID: created.User.ID, APIKeyID: key0.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = call(api.listUsers, "GET", "/dashboard/api/users", "")
+	if rec.Code != 200 {
+		t.Fatalf("list with stats: %d %s", rec.Code, rec.Body)
+	}
+	var listed struct {
+		Summary config.UsersUsageSummary `json:"summary"`
+		Users   []struct {
+			Usage config.KeyUsageStats `json:"usage"`
+			Today config.DailyUsage    `json:"today"`
+			Daily []config.DailyUsage  `json:"daily"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed.Summary.TotalUsers != 1 || listed.Summary.TotalRequests != 1 ||
+		listed.Summary.TotalTokens != 15 || listed.Summary.TodayRequests != 1 ||
+		listed.Summary.TodayTokens != 15 {
+		t.Fatalf("summary: %+v", listed.Summary)
+	}
+	if len(listed.Users) != 1 || len(listed.Users[0].Daily) != 30 ||
+		listed.Users[0].Today.Requests != 1 || listed.Users[0].Today.TotalTokens != 15 ||
+		len(listed.Users[0].Usage.ByModel) != 1 {
+		t.Fatalf("user stats: %+v", listed.Users)
 	}
 
 	// Invalid quota combos are 400.

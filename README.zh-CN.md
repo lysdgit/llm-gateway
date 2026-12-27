@@ -16,7 +16,7 @@
 ## 功能
 
 - **OpenAI 兼容 API**：`/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/models`、`/v1/embeddings`（`/v1/embeddings` 必须直连服务商 ID，见[组合](#组合combos)）
-- **终端用户与一人一密钥**：在管理后台创建终端用户，每人一把独立的 `sk-gw-…` API 密钥（只显示一次，库里只存哈希），支持启停、过期、配额（token 总量或请求次数可选）、每分钟限流，以及按密钥/按模型的用量统计
+- **终端用户与一人一密钥**：在管理后台创建终端用户，每人一把独立的 `sk-gw-…` API 密钥（只显示一次，库里只存哈希），支持启停、过期、配额（token 总量或请求次数可选）、每分钟限流，以及按密钥/按模型的用量统计（后台有汇总卡片、按模型明细与近 30 天每日用量）
 - **组合（Combos）**：虚拟模型 ID，扇出到服务商池，可配置轮转策略与失败感知切换
 - **四种轮转策略**：`round-robin`（轮询）、`weighted-round-robin`（平滑加权轮询，Nginx 风格）、`priority`（按序故障转移）、`random`（随机）
 - **`/v1/responses` 转换**：不支持 Responses API 的上游会被透明地经 chat completions 转换
@@ -116,7 +116,7 @@ go run ./cmd/gateway
 - 创建用户时生成其唯一密钥（`sk-gw-` + 64 位十六进制）。明文**只显示一次**，库里只存 SHA-256 哈希，数据库泄露也不泄露可用密钥。把明文发给对应的人，让他当 `OPENAI_API_KEY` 用。
 - **重置密钥（Reset key）**原地重新生成：旧明文立即失效，用量统计、配额、限流、过期设置保留。
 - 每把密钥可**启用/停用**（用户也可整体停用）、设**过期时间**、设**配额**（可选按 **token 总量**或按**请求次数**，创建/编辑时选类型和数值，超限拒绝）、设**每分钟请求数限流（RPM）**。
-- 用量按密钥、按调用方所用模型名统计：请求次数，以及上游 usage 报告的 prompt/completion/total token（流式也尽量提取；上游不报 usage 时该请求计次数、token 记 0）。请求日志记录每次调用的用户/密钥。
+- 用量按密钥、按调用方所用模型名统计：请求次数，以及上游 usage 报告的 prompt/completion/total token（流式也尽量提取；上游不报 usage 时该请求计次数、token 记 0）。请求日志记录每次调用的用户/密钥。Users 页顶部有汇总卡片（总用户数、累计请求/token、今日请求/token），每个用户点 **Stats** 可展开累计按模型明细和近 30 天每日用量（按服务器本地日期、来自请求日志；全局密钥的流量不计入）。`GET /dashboard/api/users` 返回 `{summary, users}`，每个用户含累计 `usage`、`today` 和补零的 `daily`（30 天）。
 - 拒绝语义：未知/已删除密钥 `401 invalid_api_key`；用户停用/密钥停用/密钥过期 `403`（`user_disabled` / `key_disabled` / `key_expired`）；配额耗尽 `403 quota_exceeded`；限流 `429 rate_limit_exceeded` 并带 `Retry-After`。
 - 全局 `GATEWAY_API_KEY` 与用户密钥并存，原有单密钥部署不受影响。token 配额在分发前按已累计用量检查，所以跨线那一次请求可能超额一点，下一次起拒绝；请求次数配额是精确的。限流窗口在内存里，重启清零（配额在 SQLite 里，重启不丢）。
 - 用户、密钥哈希与用量计数包含在 SQL 导出/导入里，恢复后密钥继续可用。
@@ -125,7 +125,7 @@ go run ./cmd/gateway
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/dashboard/api/users` | 用户列表（含密钥状态与用量统计，不含明文） |
+| `GET` | `/dashboard/api/users` | `{summary, users}`：汇总（总用户/累计/今日）+ 用户列表（含密钥状态、累计/今日/近30天用量，不含明文） |
 | `POST` | `/dashboard/api/users` | 创建用户并生成密钥，响应含一次性明文 `api_key` |
 | `PUT` | `/dashboard/api/users/{id}` | 改名、启停用户/密钥、过期、配额类型与数值、RPM |
 | `POST` | `/dashboard/api/users/{id}/reset-key` | 重置密钥，响应含新明文，旧密钥失效 |
@@ -203,7 +203,7 @@ curl -H "Authorization: Bearer sk-gw-用户密钥" \
 - **Providers** — 服务商增删改、权重/标签、启停、连通性测试、多账号与出口代理固定
 - **Combos** — 组合增删改、拖拽排序成员、测试
 - **Proxies** — 出口代理池管理与连通性测试
-- **Users** — 终端用户一人一密钥：创建（密钥只显示一次）、启停、过期、配额（token/次数）、RPM 限流、重置密钥、按密钥/模型用量统计
+- **Users** — 终端用户一人一密钥：创建（密钥只显示一次）、启停、过期、配额（token/次数）、RPM 限流、重置密钥、按密钥/模型用量统计（汇总卡片、Stats 展开按模型与近30天每日明细）
 - **Logs** — 按服务商/端点/错误过滤、分页、24 小时堆叠柱状图
 - **Settings** — 冷却、轮转错误码、日志保留
 - **Export/Import** — SQL 备份与恢复

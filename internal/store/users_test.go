@@ -2,6 +2,7 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"llm-gateway/internal/config"
 )
@@ -141,5 +142,71 @@ func TestExportImportUsers(t *testing.T) {
 	}
 	if reqs, toks, _ := st2.KeyUsageTotals(key.ID); reqs != 1 || toks != 7 {
 		t.Fatalf("restored usage: reqs=%d toks=%d", reqs, toks)
+	}
+}
+
+func TestKeyDailyUsageAndUsersSummary(t *testing.T) {
+	st := open(t)
+	user := config.EndUser{ID: "user-1", Name: "Alice", Enabled: true}
+	key := config.UserAPIKey{ID: "key-1", UserID: user.ID, Name: "Alice",
+		KeyPrefix: "sk-gw-abcd1234", Enabled: true, QuotaType: config.QuotaNone}
+	if err := st.CreateUserWithKey(user, key, "hash-1"); err != nil {
+		t.Fatal(err)
+	}
+	pt, ct := 10, 5
+	if err := st.RecordKeyUsage(key.ID, "model-a", &pt, &ct); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	log := func(ts int64, keyID string, prompt, completion *int) {
+		t.Helper()
+		if err := st.LogRequest(config.LogEntry{
+			Timestamp: ts, ModelIn: "model-a", ProviderUsed: "p1",
+			Endpoint: "chat.completions", Status: 200,
+			PromptTokens: prompt, CompletionTokens: completion,
+			UserID: user.ID, APIKeyID: keyID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p1, c1 := 10, 5
+	p2, c2 := 3, 2
+	log(midnight.Add(time.Hour).Unix(), key.ID, &p1, &c1)                   // today
+	log(midnight.Add(2*time.Hour).Unix(), key.ID, nil, nil)                 // today, NULL tokens
+	log(midnight.AddDate(0, 0, -1).Add(time.Hour).Unix(), key.ID, &p2, &c2) // yesterday
+	log(midnight.AddDate(0, 0, -40).Unix(), key.ID, &p1, &c1)               // outside 30d window
+	log(midnight.Add(time.Hour).Unix(), "", &p1, &c1)                       // global key: excluded
+
+	daily, err := st.KeyDailyUsage(key.ID, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(daily) != 30 {
+		t.Fatalf("daily len = %d, want 30 zero-filled days", len(daily))
+	}
+	today := daily[29]
+	if today.Date != midnight.Format("2006-01-02") || today.Requests != 2 ||
+		today.PromptTokens != 10 || today.CompletionTokens != 5 || today.TotalTokens != 15 {
+		t.Fatalf("today: %+v", today)
+	}
+	yesterday := daily[28]
+	if yesterday.Requests != 1 || yesterday.TotalTokens != 5 {
+		t.Fatalf("yesterday: %+v", yesterday)
+	}
+	if daily[0].Requests != 0 {
+		t.Fatalf("oldest day should be zero-filled: %+v", daily[0])
+	}
+
+	sum, err := st.UsersUsageSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TotalUsers != 1 || sum.TotalRequests != 1 || sum.TotalTokens != 15 {
+		t.Fatalf("summary cumulative: %+v", sum)
+	}
+	if sum.TodayRequests != 2 || sum.TodayTokens != 15 {
+		t.Fatalf("summary today (global key must be excluded): %+v", sum)
 	}
 }

@@ -436,3 +436,73 @@ func (s *Store) ResetUserKey(userID, keyPrefix, keyHash string) (found bool, err
 	n, err := res.RowsAffected()
 	return n > 0, err
 }
+
+// localMidnight returns the start of the server-local day containing t,
+// matching CountLogsToday's day boundary.
+func localMidnight(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+}
+
+// KeyDailyUsage returns the key's per-day usage for the last `days` local
+// calendar days (today included), oldest first, zero-filled for days with
+// no requests. Derived from request_log; NULL token columns count as 0.
+func (s *Store) KeyDailyUsage(keyID string, days int) ([]config.DailyUsage, error) {
+	if days <= 0 {
+		days = 30
+	}
+	today := localMidnight(time.Now())
+	start := today.AddDate(0, 0, -(days - 1))
+	out := make([]config.DailyUsage, days)
+	byDate := make(map[string]int, days)
+	for i := range out {
+		out[i].Date = start.AddDate(0, 0, i).Format("2006-01-02")
+		byDate[out[i].Date] = i
+	}
+	rows, err := s.db.Query(`SELECT date(ts, 'unixepoch', 'localtime') AS day,
+			COUNT(*),
+			COALESCE(SUM(COALESCE(prompt_tokens,0)),0),
+			COALESCE(SUM(COALESCE(completion_tokens,0)),0)
+		FROM request_log
+		WHERE api_key_id = ? AND ts >= ?
+		GROUP BY day`, keyID, start.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var day string
+		var req, prompt, completion int64
+		if err := rows.Scan(&day, &req, &prompt, &completion); err != nil {
+			return nil, err
+		}
+		if i, ok := byDate[day]; ok {
+			out[i].Requests = req
+			out[i].PromptTokens = prompt
+			out[i].CompletionTokens = completion
+			out[i].TotalTokens = prompt + completion
+		}
+	}
+	return out, rows.Err()
+}
+
+// UsersUsageSummary aggregates every end user: user count, cumulative
+// requests/tokens from key_usage, and today's requests/tokens from
+// request_log rows with a user api_key_id (global-key traffic excluded),
+// using the server-local day boundary.
+func (s *Store) UsersUsageSummary() (config.UsersUsageSummary, error) {
+	var sum config.UsersUsageSummary
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM end_users").Scan(&sum.TotalUsers); err != nil {
+		return sum, err
+	}
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(requests),0), COALESCE(SUM(total_tokens),0)
+		FROM key_usage`).Scan(&sum.TotalRequests, &sum.TotalTokens); err != nil {
+		return sum, err
+	}
+	midnight := localMidnight(time.Now()).Unix()
+	err := s.db.QueryRow(`SELECT COUNT(*),
+			COALESCE(SUM(COALESCE(prompt_tokens,0) + COALESCE(completion_tokens,0)),0)
+		FROM request_log
+		WHERE COALESCE(api_key_id,'') != '' AND ts >= ?`, midnight).
+		Scan(&sum.TodayRequests, &sum.TodayTokens)
+	return sum, err
+}

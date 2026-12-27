@@ -189,6 +189,27 @@ type ModelUsage struct {
 
 // KeyUsageStats aggregates a key's usage across models, with the per-model
 // breakdown. Token counts are 0 for requests whose upstream reported no usage.
+// DailyUsage is one local calendar day of usage for a key, derived from
+// request_log. Date is YYYY-MM-DD in server-local time.
+type DailyUsage struct {
+	Date             string `json:"date"`
+	Requests         int64  `json:"requests"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+}
+
+// UsersUsageSummary aggregates all end users for the dashboard Users page:
+// cumulative counters from key_usage, today from request_log rows carrying a
+// user api_key_id (global-key traffic excluded), server-local day boundary.
+type UsersUsageSummary struct {
+	TotalUsers    int64 `json:"total_users"`
+	TotalRequests int64 `json:"total_requests"`
+	TotalTokens   int64 `json:"total_tokens"`
+	TodayRequests int64 `json:"today_requests"`
+	TodayTokens   int64 `json:"today_tokens"`
+}
+
 type KeyUsageStats struct {
 	KeyID            string       `json:"key_id"`
 	Requests         int64        `json:"requests"`
