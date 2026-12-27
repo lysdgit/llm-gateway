@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"llm-gateway/internal/auth"
 	"llm-gateway/internal/config"
 	"llm-gateway/internal/registry"
 	"llm-gateway/internal/store"
@@ -260,6 +261,10 @@ func (p *Proxy) peekBody(r *http.Request) (*peekInfo, error) {
 // upstreamPath maps an endpoint to the upstream URL path for a provider that
 // natively supports it.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, endpoint string) {
+	// End-user identity attached by the auth middleware (zero value when the
+	// request used the global GATEWAY_API_KEY); threaded into every log row
+	// and the per-key usage counters.
+	id := auth.IdentityFromContext(r.Context())
 	info, err := p.peekBody(r)
 	if err != nil {
 		writeError(w, http.StatusRequestEntityTooLarge, "could not read request body", "invalid_request_error")
@@ -344,7 +349,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request, endpoint strin
 	if maxAttempts == 0 {
 		// Every member disabled/missing — previously a silent 502 with no log row.
 		writeError(w, http.StatusBadGateway, "all upstreams failed", "gateway_error")
-		p.log(info.Model, "", endpoint, http.StatusBadGateway, 0, "all upstreams failed: combo has no enabled members", nil, nil, nil, "", string(info.Raw), "", "", "")
+		p.log(id, info.Model, "", endpoint, http.StatusBadGateway, 0, "all upstreams failed: combo has no enabled members", nil, nil, nil, "", string(info.Raw), "", "", "")
 		return
 	}
 
@@ -638,7 +643,7 @@ attemptLoop:
 			journal("%s: bad base_url (%v)", logID, err)
 			if plan == nil {
 				writeError(w, http.StatusBadGateway, "failed to build upstream request", "gateway_error")
-				p.log(info.Model, logID, endpoint, http.StatusBadGateway, 0, err.Error(), nil, nil, nil, upstreamURL, string(body), "", "", "")
+				p.log(id, info.Model, logID, endpoint, http.StatusBadGateway, 0, err.Error(), nil, nil, nil, upstreamURL, string(body), "", "", "")
 				return
 			}
 			triedProviders[upstream.ID] = true
@@ -720,7 +725,7 @@ attemptLoop:
 			// endpoint itself is unreachable and every key would fail identically.
 			if plan == nil && egress.proxyID == "" {
 				writeError(w, http.StatusBadGateway, "upstream request failed", "gateway_error")
-				p.log(info.Model, logID, endpoint, http.StatusBadGateway, time.Since(start), err.Error(), nil, nil, nil, upstreamURL, string(body), "", "", "")
+				p.log(id, info.Model, logID, endpoint, http.StatusBadGateway, time.Since(start), err.Error(), nil, nil, nil, upstreamURL, string(body), "", "", "")
 				return
 			}
 			if egress.proxyID == "" {
@@ -887,7 +892,7 @@ attemptLoop:
 			journal("%s: does not support %s (404)", logID, endpoint)
 			if plan == nil {
 				writeError(w, resp.StatusCode, fmt.Sprintf("provider does not support %s", endpoint), "invalid_request_error")
-				p.log(info.Model, logID, endpoint, resp.StatusCode, time.Since(start), "unsupported endpoint", nil, nil, nil, upstreamURL, string(body), "", "", "")
+				p.log(id, info.Model, logID, endpoint, resp.StatusCode, time.Since(start), "unsupported endpoint", nil, nil, nil, upstreamURL, string(body), "", "", "")
 				return
 			}
 			triedProviders[upstream.ID] = true
@@ -904,7 +909,7 @@ attemptLoop:
 			copyContentHeaders(w, resp)
 			w.WriteHeader(resp.StatusCode)
 			_, _ = w.Write(bodyBytes)
-			p.log(info.Model, logID, endpoint, resp.StatusCode, time.Since(start), strings.TrimSpace(string(bodyBytes)), nil, nil, nil, logURL, string(body), string(bodyBytes), "", "")
+			p.log(id, info.Model, logID, endpoint, resp.StatusCode, time.Since(start), strings.TrimSpace(string(bodyBytes)), nil, nil, nil, logURL, string(body), string(bodyBytes), "", "")
 			return
 		}
 
@@ -916,7 +921,7 @@ attemptLoop:
 			copyContentHeaders(w, resp)
 			w.WriteHeader(resp.StatusCode)
 			_, _ = w.Write(bodyBytes)
-			p.log(info.Model, logID, endpoint, resp.StatusCode, time.Since(start), strings.TrimSpace(string(bodyBytes)), nil, nil, nil, logURL, string(body), string(bodyBytes), "", "")
+			p.log(id, info.Model, logID, endpoint, resp.StatusCode, time.Since(start), strings.TrimSpace(string(bodyBytes)), nil, nil, nil, logURL, string(body), string(bodyBytes), "", "")
 			return
 		}
 
@@ -973,7 +978,7 @@ attemptLoop:
 					errMsg = streamErr.Error()
 				}
 			}
-			p.log(info.Model, logID, endpoint, 200, time.Since(start), errMsg, promptTokens, completionTokens, cachedTokens, logURL, string(body), "", healNote, journalText())
+			p.log(id, info.Model, logID, endpoint, 200, time.Since(start), errMsg, promptTokens, completionTokens, cachedTokens, logURL, string(body), "", healNote, journalText())
 			return
 		}
 
@@ -1041,7 +1046,7 @@ attemptLoop:
 			if err != nil {
 				slog.Error("chat->responses translation failed", "err", err)
 				writeError(w, http.StatusInternalServerError, "responses translation failed", "gateway_error")
-				p.log(info.Model, logID, endpoint, 500, time.Since(start), err.Error(), nil, nil, nil, logURL, string(body), string(respBody), healNote, "")
+				p.log(id, info.Model, logID, endpoint, 500, time.Since(start), err.Error(), nil, nil, nil, logURL, string(body), string(respBody), healNote, "")
 				return
 			}
 			respBody = translated
@@ -1058,7 +1063,7 @@ attemptLoop:
 		}
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(respBody)
-		p.log(info.Model, logID, endpoint, resp.StatusCode, time.Since(start), "", promptTokens, completionTokens, cachedTokens, logURL, string(body), string(respBody), healNote, journalText())
+		p.log(id, info.Model, logID, endpoint, resp.StatusCode, time.Since(start), "", promptTokens, completionTokens, cachedTokens, logURL, string(body), string(respBody), healNote, journalText())
 		return
 	}
 
@@ -1078,7 +1083,7 @@ attemptLoop:
 		} else {
 			writeUpstreamError(w, lastFailStatus)
 		}
-		p.log(info.Model, lastFailLogID, endpoint, lastFailStatus, 0,
+		p.log(id, info.Model, lastFailLogID, endpoint, lastFailStatus, 0,
 			fmt.Sprintf("all accounts exhausted, last status %d", lastFailStatus),
 			nil, nil, nil, "", string(info.Raw), "", "", journalText())
 		return
@@ -1088,7 +1093,7 @@ attemptLoop:
 	// whether it died dialing (endpoint/network problem) or was skipped (health
 	// state the gateway itself booked).
 	writeError(w, http.StatusBadGateway, "all upstreams failed", "gateway_error")
-	p.log(info.Model, "", endpoint, http.StatusBadGateway, 0,
+	p.log(id, info.Model, "", endpoint, http.StatusBadGateway, 0,
 		"all upstreams failed",
 		nil, nil, nil, "", string(info.Raw), "", "", journalText())
 }
@@ -1194,7 +1199,7 @@ func spliceModel(body []byte, model string) ([]byte, bool) {
 	return nil, false
 }
 
-func (p *Proxy) log(modelIn, providerID, endpoint string, status int, latency time.Duration, errMsg string, pt, ct, cached *int, upstreamURL string, reqPayload string, respSnippet string, healNote string, attempts string) {
+func (p *Proxy) log(id auth.Identity, modelIn, providerID, endpoint string, status int, latency time.Duration, errMsg string, pt, ct, cached *int, upstreamURL string, reqPayload string, respSnippet string, healNote string, attempts string) {
 	// Truncate payloads to avoid storing megabytes per log entry. errMsg gets the
 	// same cap: upstream errors embed full JSON bodies that can dwarf a payload.
 	if len(reqPayload) > maxLogPayload {
@@ -1222,6 +1227,8 @@ func (p *Proxy) log(modelIn, providerID, endpoint string, status int, latency ti
 		ResponseSnippet:  respSnippet,
 		HealNote:         healNote,
 		Attempts:         attempts,
+		UserID:           id.UserID,
+		APIKeyID:         id.KeyID,
 	}
 	// Async to avoid blocking the response path. Tracked on logWG so WaitLogs
 	// can drain in-flight writes before the store closes (tests, shutdown).
@@ -1251,6 +1258,13 @@ func (p *Proxy) log(modelIn, providerID, endpoint string, status int, latency ti
 		}()
 		if err := p.store.LogRequest(entry); err != nil {
 			slog.Warn("failed to write request log", "err", err)
+		}
+		// Per-key usage accounting rides the same async write: the request
+		// counts even when the upstream reported no usage (tokens stay 0).
+		if id.KeyID != "" {
+			if err := p.store.RecordKeyUsage(id.KeyID, modelIn, pt, ct); err != nil {
+				slog.Warn("failed to record key usage", "err", err, "key_id", id.KeyID)
+			}
 		}
 	}()
 }

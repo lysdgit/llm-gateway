@@ -52,6 +52,38 @@ func (s *Store) ExportSQL() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	users, err := s.listEndUsers(tx)
+	if err != nil {
+		return "", err
+	}
+	userKeys, userKeyHashes, err := s.listAllUserKeysWithHash(tx)
+	if err != nil {
+		return "", err
+	}
+	type usageRow struct {
+		keyID, model                        string
+		requests, prompt, completion, total int64
+	}
+	var usageRows []usageRow
+	{
+		rows, err := tx.Query("SELECT key_id, model, requests, prompt_tokens, completion_tokens, total_tokens FROM key_usage ORDER BY key_id, model")
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var u usageRow
+			if err := rows.Scan(&u.keyID, &u.model, &u.requests, &u.prompt, &u.completion, &u.total); err != nil {
+				rows.Close()
+				return "", err
+			}
+			usageRows = append(usageRows, u)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", err
+		}
+		rows.Close()
+	}
 
 	var b strings.Builder
 	b.WriteString(exportHeader + "\n")
@@ -66,7 +98,10 @@ func (s *Store) ExportSQL() (string, error) {
 	b.WriteString("DELETE FROM provider_accounts;\n")
 	b.WriteString("DELETE FROM providers;\n")
 	b.WriteString("DELETE FROM proxies;\n")
-	b.WriteString("DELETE FROM settings;\n\n")
+	b.WriteString("DELETE FROM settings;\n")
+	b.WriteString("DELETE FROM key_usage;\n")
+	b.WriteString("DELETE FROM user_api_keys;\n")
+	b.WriteString("DELETE FROM end_users;\n\n")
 
 	if len(provs) > 0 {
 		// proxy_rotate is deprecated and no longer exported (per-key egress pinning
@@ -197,6 +232,51 @@ func (s *Store) ExportSQL() (string, error) {
 				} else {
 					b.WriteString(",\n")
 				}
+			}
+		}
+	}
+
+	if len(users) > 0 {
+		b.WriteString("INSERT INTO end_users (id, name, enabled, created_at, updated_at) VALUES\n")
+		for i, u := range users {
+			fmt.Fprintf(&b, "  (%s, %s, %d, %d, %d)", q(u.ID), q(u.Name), boolToInt(u.Enabled), u.CreatedAt, u.UpdatedAt)
+			if i == len(users)-1 {
+				b.WriteString(";\n\n")
+			} else {
+				b.WriteString(",\n")
+			}
+		}
+	}
+	if len(userKeys) > 0 {
+		// key_hash (SHA-256) is exported so restored keys keep working; the
+		// plaintext is unrecoverable from the dump.
+		b.WriteString("INSERT INTO user_api_keys (id, user_id, name, key_prefix, key_hash, enabled, expires_at, quota_type, quota_limit, rate_limit_rpm, created_at, last_used_at) VALUES\n")
+		for i, k := range userKeys {
+			expires, lastUsed := "NULL", "NULL"
+			if k.ExpiresAt != nil {
+				expires = fmt.Sprint(*k.ExpiresAt)
+			}
+			if k.LastUsedAt != nil {
+				lastUsed = fmt.Sprint(*k.LastUsedAt)
+			}
+			fmt.Fprintf(&b, "  (%s, %s, %s, %s, %s, %d, %s, %s, %d, %d, %d, %s)",
+				q(k.ID), q(k.UserID), q(k.Name), q(k.KeyPrefix), q(userKeyHashes[i]),
+				boolToInt(k.Enabled), expires, q(k.QuotaType), k.QuotaLimit, k.RateLimitRPM, k.CreatedAt, lastUsed)
+			if i == len(userKeys)-1 {
+				b.WriteString(";\n\n")
+			} else {
+				b.WriteString(",\n")
+			}
+		}
+	}
+	if len(usageRows) > 0 {
+		b.WriteString("INSERT INTO key_usage (key_id, model, requests, prompt_tokens, completion_tokens, total_tokens) VALUES\n")
+		for i, u := range usageRows {
+			fmt.Fprintf(&b, "  (%s, %s, %d, %d, %d, %d)", q(u.keyID), q(u.model), u.requests, u.prompt, u.completion, u.total)
+			if i == len(usageRows)-1 {
+				b.WriteString(";\n\n")
+			} else {
+				b.WriteString(",\n")
 			}
 		}
 	}
@@ -473,6 +553,9 @@ var importAllowedTables = map[string]bool{
 	"combo_members":     true,
 	"proxies":           true,
 	"settings":          true,
+	"end_users":         true,
+	"user_api_keys":     true,
+	"key_usage":         true,
 }
 
 // validateImportStatement accepts only the two statement shapes ExportSQL emits:

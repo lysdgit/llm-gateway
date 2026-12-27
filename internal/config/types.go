@@ -115,6 +115,10 @@ type LogEntry struct {
 	// transport errors, statuses) — kept OUT of Error so a served-2xx row with
 	// rotated attempts isn't rendered/filtered as an error.
 	Attempts string `json:"attempts,omitempty"`
+	// UserID/APIKeyID identify the end-user key that made the request;
+	// empty for requests authenticated with the global GATEWAY_API_KEY.
+	UserID   string `json:"user_id,omitempty"`
+	APIKeyID string `json:"api_key_id,omitempty"`
 }
 
 type LogFilter struct {
@@ -134,4 +138,62 @@ type HealthSnapshot struct {
 	Available             bool   `json:"available"`
 	CooldownRemainingMs   int64  `json:"cooldown_remaining_ms"`
 	UnsupportedCompletion bool   `json:"unsupported_completions"`
+}
+
+// --- End users & per-user API keys ---
+
+// Quota types for a user API key. QuotaNone = unlimited.
+const (
+	QuotaNone     = "none"
+	QuotaTokens   = "tokens"   // total tokens (prompt+completion) cap
+	QuotaRequests = "requests" // request count cap
+)
+
+// EndUser is a terminal consumer of the gateway, managed from the dashboard.
+// Each end user has exactly one API key (created with the user, resettable).
+type EndUser struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Enabled   bool   `json:"enabled"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// UserAPIKey is the single credential belonging to an EndUser. Only the
+// SHA-256 hash of the key is stored; the plaintext is shown once at creation.
+// KeyPrefix is the first characters of the plaintext, kept for identification
+// in the dashboard (it cannot be used to authenticate).
+type UserAPIKey struct {
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	Name         string `json:"name"`
+	KeyPrefix    string `json:"key_prefix"`
+	Enabled      bool   `json:"enabled"`
+	ExpiresAt    *int64 `json:"expires_at,omitempty"` // unix epoch; nil = never expires
+	QuotaType    string `json:"quota_type"`           // none | tokens | requests
+	QuotaLimit   int64  `json:"quota_limit"`          // 0 = unlimited (when QuotaType != none, must be > 0)
+	RateLimitRPM int    `json:"rate_limit_rpm"`       // requests per minute; 0 = unlimited
+	CreatedAt    int64  `json:"created_at"`
+	LastUsedAt   *int64 `json:"last_used_at,omitempty"`
+}
+
+// ModelUsage is the accumulated usage of one key against one caller-facing
+// model name (combo id or provider id, as sent by the client).
+type ModelUsage struct {
+	Model            string `json:"model"`
+	Requests         int64  `json:"requests"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+}
+
+// KeyUsageStats aggregates a key's usage across models, with the per-model
+// breakdown. Token counts are 0 for requests whose upstream reported no usage.
+type KeyUsageStats struct {
+	KeyID            string       `json:"key_id"`
+	Requests         int64        `json:"requests"`
+	PromptTokens     int64        `json:"prompt_tokens"`
+	CompletionTokens int64        `json:"completion_tokens"`
+	TotalTokens      int64        `json:"total_tokens"`
+	ByModel          []ModelUsage `json:"by_model"`
 }
